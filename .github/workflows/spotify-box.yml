@@ -1,21 +1,34 @@
-name: spotify-box
+name: Spotify API diagnostic (no Gist)
+
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 0 * * *'  # Runs at 00:00 UTC every day
-  push:
-    branches: main
+
+permissions:
+  contents: read
+
 jobs:
-  updateTopTracks:
-   runs-on: ubuntu-latest
-   steps:
-     - uses: actions/checkout@v2
-     - run: npm install
-     - name: Update
-       uses: ./
-       env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-          GIST_ID: ${{ secrets.GIST_ID }}
+  diagnose:
+    if: github.ref == 'refs/heads/dot/spotify-api-diagnostic-20261204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check Spotify without updating Gist
+        env:
           SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
           SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
           SPOTIFY_REFRESH_TOKEN: ${{ secrets.SPOTIFY_REFRESH_TOKEN }}
+        run: |
+          node - <<'NODE'
+          require('./spotify').getTopTracks().then(() => {
+            console.log('Spotify token_refresh and top_tracks succeeded. No Gist write.')
+          }).catch(error => {
+            const message = String(error && error.message)
+            const safe = /^Spotify (token_refresh|top_tracks): HTTP (n\/a|[1-5]\d\d); code=(request_failed|http_error|invalid_request|invalid_client|invalid_grant|unauthorized_client|unsupported_grant_type|invalid_scope|access_denied|invalid_json|missing_configuration|missing_access_token|invalid_items)$/
+            console.error(safe.test(message) ? message : 'Spotify diagnostic failed; no safe error detail.')
+            process.exitCode = 1
+          })
+          NODE
