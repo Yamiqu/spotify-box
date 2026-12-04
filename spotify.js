@@ -4,44 +4,72 @@ const { stringify } = require('querystring')
 const fetch = require('node-fetch')
 
 const {
-  SPOTIFY_CLIENT_ID: client_id,
-  SPOTIFY_CLIENT_SECRET: client_secret,
-  SPOTIFY_REFRESH_TOKEN: refresh_token,
+  SPOTIFY_CLIENT_ID: clientId,
+  SPOTIFY_CLIENT_SECRET: clientSecret,
+  SPOTIFY_REFRESH_TOKEN: refreshToken,
 } = process.env
 
-const basic = Buffer.from(`${client_id}:${client_secret}`).toString('base64')
+// Never print response bodies, error descriptions, track data, or credentials.
+const safeCodes = new Set([
+  'invalid_request', 'invalid_client', 'invalid_grant', 'unauthorized_client',
+  'unsupported_grant_type', 'invalid_scope', 'access_denied',
+])
 
-const EndpointGetToken = 'https://accounts.spotify.com/api/token'
-const EndpointGetTopTopTracks = 'https://api.spotify.com/v1/me/top/tracks'
+function failure(stage, status, code) {
+  const safeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 'n/a'
+  return new Error('Spotify ' + stage + ': HTTP ' + safeStatus + '; code=' + code)
+}
 
-const getAccessToken = async () => {
-  const resp = await fetch(EndpointGetToken, {
+async function requestJson(stage, url, options) {
+  let response
+  try {
+    response = await fetch(url, { ...options, timeout: 15000, redirect: 'error' })
+  } catch (_) {
+    throw failure(stage, null, 'request_failed')
+  }
+
+  if (!response.ok) {
+    let code = 'http_error'
+    try {
+      const payload = await response.json()
+      if (payload && safeCodes.has(payload.error)) code = payload.error
+    } catch (_) {}
+    throw failure(stage, response.status, code)
+  }
+
+  try {
+    return { data: await response.json(), status: response.status }
+  } catch (_) {
+    throw failure(stage, response.status, 'invalid_json')
+  }
+}
+
+exports.getTopTracks = async function getTopTracks() {
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw failure('token_refresh', null, 'missing_configuration')
+  }
+
+  const basic = Buffer.from(clientId + ':' + clientSecret).toString('base64')
+  const token = await requestJson('token_refresh', 'https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: {
-      Authorization: `Basic ${basic}`,
+      Authorization: 'Basic ' + basic,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: stringify({
-      grant_type: 'refresh_token',
-      refresh_token,
-    }),
-  })
-  return resp.json()
-}
-exports.getTopTracks = async function getTopTracks() {
-  const { access_token } = await getAccessToken()
-
-  const resp = await fetch(`${EndpointGetTopTopTracks}?time_range=short_term`, {
-    headers: {
-      Authorization: `Bearer ${access_token}`,
-    },
+    body: stringify({ grant_type: 'refresh_token', refresh_token: refreshToken }),
   })
 
-  return resp.json()
-}
+  if (!token.data || typeof token.data.access_token !== 'string' || !token.data.access_token.trim()) {
+    throw failure('token_refresh', token.status, 'missing_access_token')
+  }
 
-// ;(async () => {
-//   const resp = await getTopTracks()
-//   const data = await resp.json()
-//   console.log(data)
-// })()
+  const tracks = await requestJson(
+    'top_tracks',
+    'https://api.spotify.com/v1/me/top/tracks?time_range=short_term',
+    { headers: { Authorization: 'Bearer ' + token.data.access_token } },
+  )
+  if (!tracks.data || !Array.isArray(tracks.data.items)) {
+    throw failure('top_tracks', tracks.status, 'invalid_items')
+  }
+  return tracks.data
+}
